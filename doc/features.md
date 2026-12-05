@@ -46,6 +46,11 @@ interpreted.
 
 A boot and the five jobs run 1,563 of the main module's 11,146 functions.
 
+erlang_wasm 0.19.0 was not measured again. Most of what it changes does not
+reach this guest: shared prepared functions are for modules of at most 256
+functions, and the faster indirect calls and tail calls between instances are
+for compiled code. Only its faster writes into guest memory apply.
+
 ### First runs
 
 One run each, on erlang_wasm at the merge of pull request 139, on a laptop
@@ -115,7 +120,7 @@ erlang_wasm, released in 0.11.0, in the order the boot ran into them:
   - `wasi_preview3:run_command/3` does not pass the tier's options
     (`profile`, `compile_quality`, `compile_after`) to the guest's modules,
     and its own `compile => true` builds them in a way no unit matches. An
-    erlang_wasm change is needed first.
+    erlang_wasm change is needed first; 0.19.0 does not have it.
   - The main module has 11,146 functions and a unit holds at most 4,096, so
     the unit needs a list of the functions the guest spends its time in.
 
