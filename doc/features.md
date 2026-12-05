@@ -22,8 +22,39 @@ time on a part that is known not to work.
 
 ## Measured
 
-One run each, on a laptop at a load average between 20 and 50, so read them as
-orders of magnitude:
+### erlang_wasm 0.18.1 against the first lock
+
+Three runs of each, alternated, each in a fresh node, on an Apple M4 Pro at a
+load average between 9 and 28. The first lock is erlang_wasm at the merge of
+pull request 139. Medians, with the range in brackets:
+
+| what | first lock | 0.18.1 |
+| --- | --- | --- |
+| cold `eval("halt().")`: boot, then stop | 94 s (93 to 96) | 62 s (60 to 70) |
+| `beam_on_beam_vm:start/0` | 75 s (72 to 88) | 63 s (55 to 78) |
+| `triangle.erl` in a booted guest | 3.8 s (0.6 to 7.9) | 3.8 s (0.5 to 4.4) |
+| `enki.erl` in a booted guest | 26 s (21 to 29) | 28 s (24 to 43) |
+| `triangle.ex`, the first Elixir job | 31 s (27 to 33) | 31 s (22 to 34) |
+| `triangle.ex` again | 1.6 s (0.8 to 1.8) | 1.5 s (1.3 to 3.0) |
+| `enki.ex` in a booted guest | 108 s (52 to 112) | 60 s (56 to 100) |
+| peak memory of the node | 5.8 GB (5.2 to 6.8) | 6.4 GB (4.9 to 6.6) |
+
+The boot is about a third faster. The jobs in a booted guest are the same
+within the noise of a loaded machine, except `enki.ex`, which varies too much
+on both to tell. Both versions print the same bytes. Everything still runs
+interpreted.
+
+A boot and the five jobs run 1,563 of the main module's 11,146 functions.
+
+erlang_wasm 0.19.0 was not measured again. Most of what it changes does not
+reach this guest: shared prepared functions are for modules of at most 256
+functions, and the faster indirect calls and tail calls between instances are
+for compiled code. Only its faster writes into guest memory apply.
+
+### First runs
+
+One run each, on erlang_wasm at the merge of pull request 139, on a laptop
+at a load average between 20 and 50, so read them as orders of magnitude:
 
 | what | time |
 | --- | --- |
@@ -51,7 +82,7 @@ to the number of WebAssembly instructions it runs.
 
 The guest did not start on erlang_wasm 0.10.2. These changes are in
 [pull request 139](https://github.com/benoitc/erlang_wasm/pull/139) of
-erlang_wasm, in the order the boot ran into them:
+erlang_wasm, released in 0.11.0, in the order the boot ran into them:
 
 1. **`run` lifted without the async option.** wasi-libc lifts the async
    function `wasi:cli/run` as a plain function that blocks. The runner only
@@ -82,8 +113,21 @@ erlang_wasm, in the order the boot ran into them:
 ## Open
 
 - **Speed.** The guest runs in erlang_wasm's interpreter. The compiled tier
-  never starts: it compiles a module after 32 outer calls, and this guest is
-  one call that never returns.
+  never starts on its own: it asks for a compile when an outer call returns,
+  and this guest is one call that never returns. A unit file built ahead of
+  time and preloaded would run it compiled from the first instruction, as
+  unkernel_beam does for its kernel. Two things stand in the way:
+  - `wasi_preview3:run_command/3` does not pass the tier's options
+    (`profile`, `compile_quality`, `compile_after`) to the guest's modules,
+    and its own `compile => true` builds them in a way no unit matches. An
+    erlang_wasm change is needed first; 0.19.0 does not have it.
+  - The main module has 11,146 functions and a unit holds at most 4,096, so
+    the unit needs a list of the functions the guest spends its time in.
+
+  Statically the module compiles: no atomics, no exceptions, no tail calls,
+  no function over 128 locals. Its memory can grow, so it cannot use the
+  one-piece memory compiled code reaches fastest; only a rebuilt `beam.wasm`
+  can change that.
 - **Memory.** The host process reached about 9 GB in a run made before
   change 8. It has not been measured since.
 - **Where the time goes.** A sample of the guest's scheduler thread during
@@ -92,10 +136,40 @@ erlang_wasm, in the order the boot ran into them:
   `lists:nth` and `lists:nthtail` under the interpreter's branch handling:
   the BEAM's main loop is one very large `switch`.
 - **A compiled guest.** Compiling the program on the host removes the guest's
-  compile time, not the boot: about 90 s of every call is OTP starting. The
-  real gain is erlang_wasm compiling `beam.wasm` itself to BEAM code and
-  keeping it in its code cache, which the tier cannot do yet for this guest.
+  compile time, not the boot: most of every call is OTP starting. The real
+  gain is a unit file for `beam.wasm`, above.
+- **Snapshots.** A booted guest cannot be saved and restored, so every
+  `beam_on_beam` call boots again and `beam_on_beam_vm` is the only way to
+  pay the boot once. See [Snapshots](#snapshots).
 - **The long-lived guest talks through files.** The host and the guest poll
   one shared directory, because the guest's stdin is not a stream yet. A
   host that is killed leaves its scratch directories behind.
 - **The network.** See the table above.
+
+## Snapshots
+
+A snapshot would boot OTP once, save the guest, and start every later call
+from the saved guest in place of a boot. It cannot be done today, with
+erlang_wasm's snapshots or the way unkernel_beam takes its own.
+
+- **erlang_wasm's snapshots** capture an instance that is idle between two
+  calls: a reactor. `beam.wasm` is a command. Its one `run` call lasts as
+  long as the guest, so the instance is always busy, and its threads are
+  always live. erlang_wasm refuses both (`busy`, `threads_live`).
+- **unkernel_beam's snapshots** do not use that API. The kernel cooperates: it
+  parks every task where all its state is in linear memory, the host copies
+  the memory, and a restore enters the kernel again through an export made
+  for it (`kw_resume`). `beam.wasm` has neither the park nor the export.
+  Each of its threads has a WebAssembly call stack that lives in an Erlang
+  process, and a process cannot be saved.
+
+What it would take, each a large piece of work:
+
+- A guest that can be resumed: OTP patches in Kettlecorn that bring every
+  scheduler and helper thread to a point where its state is in memory, and
+  an export that starts them again from there.
+- A guest whose stacks are in memory, for example a `beam.wasm` transformed
+  with Binaryen's Asyncify, which costs speed on every call.
+- An erlang_wasm that can save a thread stopped in a host call. Compiled code
+  runs on the Erlang process's own stack, so this would hold only for
+  interpreted code.
