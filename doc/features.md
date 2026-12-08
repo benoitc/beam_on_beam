@@ -22,6 +22,31 @@ time on a part that is known not to work.
 
 ## Measured
 
+### erlang_wasm 0.21.0 and the heap floor
+
+erlang_wasm 0.21.0 gives the guest's threads the heap floor of the process
+that runs the guest. `beam_on_beam` sets that floor to 4,000,000 words
+(`min_heap_size`). Three runs of each, alternated, each in a fresh node, on
+the same Apple M4 Pro at a load average between 21 and 33. Medians, with the
+range in brackets; the 0.18.1 column is the median of the table below:
+
+| what | 0.18.1 | 0.21.0, no floor | 0.21.0, floor |
+| --- | --- | --- | --- |
+| cold `eval("halt().")`: boot, then stop | 62 s | 60 s (58 to 61) | 30 s (26 to 31) |
+| `beam_on_beam_vm:start/0` | 63 s | 65 s (58 to 66) | 27 s (26 to 29) |
+| `triangle.erl` in a booted guest | 3.8 s | 2.2 s (1.5 to 7.2) | 0.7 s (0.6 to 2.4) |
+| `enki.erl` in a booted guest | 28 s | 72 s (37 to 75) | 20 s (16 to 22) |
+| `triangle.ex`, the first Elixir job | 31 s | 45 s (42 to 46) | 12 s (12 to 13) |
+| `triangle.ex` again | 1.5 s | 3.1 s (3.0 to 3.4) | 1.3 s (1.0 to 2.6) |
+| `enki.ex` in a booted guest | 60 s | 179 s (139 to 182) | 53 s (50 to 54) |
+| peak memory of the node | 6.4 GB | 0.2 GB | 0.6 GB (0.5 to 0.6) |
+
+The threads no longer start with a copy of the guest, which is where the
+gigabytes went. Without a floor they now start small and collect over and
+over, so the jobs are slower than on 0.18.1. With the floor the boot takes
+half the time and every job is faster, in a tenth of the memory. Everything
+still runs interpreted.
+
 ### erlang_wasm 0.18.1 against the first lock
 
 Three runs of each, alternated, each in a fresh node, on an Apple M4 Pro at a
@@ -45,11 +70,6 @@ on both to tell. Both versions print the same bytes. Everything still runs
 interpreted.
 
 A boot and the five jobs run 1,563 of the main module's 11,146 functions.
-
-erlang_wasm 0.19.0 was not measured again. Most of what it changes does not
-reach this guest: shared prepared functions are for modules of at most 256
-functions, and the faster indirect calls and tail calls between instances are
-for compiled code. Only its faster writes into guest memory apply.
 
 ### First runs
 
@@ -116,20 +136,21 @@ erlang_wasm, released in 0.11.0, in the order the boot ran into them:
   never starts on its own: it asks for a compile when an outer call returns,
   and this guest is one call that never returns. A unit file built ahead of
   time and preloaded would run it compiled from the first instruction, as
-  unkernel_beam does for its kernel. Two things stand in the way:
-  - `wasi_preview3:run_command/3` does not pass the tier's options
-    (`profile`, `compile_quality`, `compile_after`) to the guest's modules,
-    and its own `compile => true` builds them in a way no unit matches. An
-    erlang_wasm change is needed first; 0.19.0 does not have it.
+  unkernel_beam does for its kernel. Since erlang_wasm 0.21.0 nothing stands
+  in the way, and the unit is not built yet:
+  - `wasi_preview3:run_command/3` passes the tier's options (`profile`,
+    `compile_quality`, `compile_after`) to the guest's modules.
   - The main module has 11,146 functions and a unit holds at most 4,096, so
     the unit needs a list of the functions the guest spends its time in.
+    `wasm_jit:executed_functions/1` gives it, threads included.
 
   Statically the module compiles: no atomics, no exceptions, no tail calls,
   no function over 128 locals. Its memory can grow, so it cannot use the
   one-piece memory compiled code reaches fastest; only a rebuilt `beam.wasm`
   can change that.
-- **Memory.** The host process reached about 9 GB in a run made before
-  change 8. It has not been measured since.
+- **Memory.** A node running one guest peaks at about 0.6 GB with the heap
+  floor, against about 6 GB on erlang_wasm 0.18.1. See
+  [Measured](#measured).
 - **Where the time goes.** A sample of the guest's scheduler thread during
   boot: about 90% in erlang_wasm's interpreter, about 10% waiting for the
   owner process to answer a host call. A quarter of the samples are in

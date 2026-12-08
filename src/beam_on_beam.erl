@@ -12,6 +12,10 @@ expression in it and returns what it printed.
 -export([run_beam/2, run_beam/3, run_file/1, run_file/2, main/1]).
 -export([modules/1, scratch_root/0, copy_tree/2]).
 
+%% The heap floor, in words, of the process that runs the guest, and so of
+%% its threads.
+-define(MIN_HEAP_SIZE, 4000000).
+
 -type result() :: {ok, #{stdout := binary(), stderr := binary(),
                          exit_code := integer()}}
                 | {error, term()}.
@@ -27,8 +31,9 @@ eval(Code) ->
 -doc """
 As `eval/1`. `Opts` may hold `runtime`, the runtime directory, `files`, a list
 of `{PathUnderRoot, Contents}` written into the guest's root before it boots,
-and any option of `wasi_preview3:run_command/3` except `args`, `env` and
-`preopen`.
+`min_heap_size`, the heap floor in words of the process that runs the guest
+(default 4,000,000), and any option of `wasi_preview3:run_command/3` except
+`args`, `env` and `preopen`.
 """.
 -spec eval(iodata(), map()) -> result().
 eval(Code, Opts) ->
@@ -281,20 +286,35 @@ run(InitArgs, Opts) ->
             try
                 ok = copy_tree(filename:join(Runtime, "root"), Root),
                 ok = write_files(Root, maps:get(files, Opts, [])),
-                WasiOpts = maps:without([runtime, files, extra_preopens], Opts),
+                WasiOpts = maps:without([runtime, files, extra_preopens,
+                                         min_heap_size], Opts),
                 %% The private root is `/'; `extra_preopens' adds host
                 %% directories beside it, as `{GuestPath, HostDir, Writable}'.
                 Mounts = [{~"/", Root, true} | maps:get(extra_preopens, Opts, [])],
-                wasi_preview3:run_command(
-                  Bin, <<>>,
-                  WasiOpts#{args => args(Runtime, InitArgs),
-                            env => env(Runtime),
-                            preopens => Mounts})
+                Floor = maps:get(min_heap_size, Opts, ?MIN_HEAP_SIZE),
+                with_floor(Floor, fun() ->
+                    wasi_preview3:run_command(
+                      Bin, <<>>,
+                      WasiOpts#{args => args(Runtime, InitArgs),
+                                env => env(Runtime),
+                                preopens => Mounts})
+                end)
             after
                 _ = file:del_dir_r(Root)
             end;
         {error, Reason} ->
             {error, {no_runtime, Runtime, Reason}}
+    end.
+
+%% The guest's threads take the heap floor of the process that runs it.
+%% Without one they collect over and over: the boot takes twice as long and
+%% the jobs after it up to three times.
+with_floor(Floor, Fun) ->
+    Old = process_flag(min_heap_size, Floor),
+    try
+        Fun()
+    after
+        process_flag(min_heap_size, Old)
     end.
 
 -doc """

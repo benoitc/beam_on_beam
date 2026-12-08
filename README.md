@@ -31,7 +31,7 @@ scripts/fetch-runtime.sh
 rebar3 compile
 ```
 
-erlang_wasm comes from Hex, version 0.19.0. The runtime fixes this guest
+erlang_wasm comes from Hex, version 0.21.0. The runtime fixes this guest
 needs ([pull request 139](https://github.com/benoitc/erlang_wasm/pull/139))
 are in every release since 0.11.0. To work on erlang_wasm at the same time,
 link your checkout as `_checkouts/wasm`.
@@ -58,11 +58,11 @@ Every call above boots OTP again, which is most of its time. To pay for the
 boot once, start a guest and keep it:
 
 ```erlang
-1> {ok, VM} = beam_on_beam_vm:start().                    % about 60 s
-2> beam_on_beam_vm:run_file(VM, "examples/triangle.erl"). % about 1 to 4 s
-3> beam_on_beam_vm:run_file(VM, "examples/enki.erl").     % about 30 s
-4> beam_on_beam_vm:run_file(VM, "examples/triangle.ex").  % 30 s, then about 1.5 s
-5> beam_on_beam_vm:run_file(VM, "examples/enki.ex").
+1> {ok, VM} = beam_on_beam_vm:start().                    % about 30 s
+2> beam_on_beam_vm:run_file(VM, "examples/triangle.erl"). % about 1 s
+3> beam_on_beam_vm:run_file(VM, "examples/enki.erl").     % about 20 s
+4> beam_on_beam_vm:run_file(VM, "examples/triangle.ex").  % 12 s, then about 1.3 s
+5> beam_on_beam_vm:run_file(VM, "examples/enki.ex").      % about 50 s
 6> beam_on_beam_vm:eval(VM, "length(processes()).").
 7> beam_on_beam_vm:stop(VM).
 ```
@@ -72,7 +72,7 @@ what it wrote and returns `{ok, Milliseconds}`. `run_beam/3` and `eval/2`
 return the output instead. Sources are compiled on the host, as below.
 
 The first Elixir module a guest runs also starts the `elixir` application,
-once, which is most of the 30 s above.
+once, which is most of the 12 s above.
 
 The guest is one BEAM that keeps its state: a module you run again is loaded
 again, but processes a job leaves behind stay. Jobs run one at a time.
@@ -197,11 +197,12 @@ is not connected.
 | --- | --- |
 | `runtime` | the runtime directory. Default: `$BEAM_ON_BEAM_RUNTIME`, else `priv/runtime` |
 | `files` | a list of `{PathUnderRoot, Contents}` written into the guest's root before it boots |
+| `min_heap_size` | the heap floor, in words, of the process that runs the guest and of its threads. Default: 4,000,000. A smaller one makes the boot slower |
 | any option of `wasi_preview3:run_command/3` | passed on, except `args`, `env` and `preopen`. `fuel` and `max_memory_pages` limit the guest |
 
 ## Notes
 
-- One call of `beam_on_beam` takes about 60 seconds on a loaded laptop
+- One call of `beam_on_beam` takes about 30 seconds on a loaded laptop
   before your code starts. `beam_on_beam_vm` pays that once. Wasmtime boots the same
   guest in about 0.1 second. [Features](doc/features.md) says where the time
   goes.
