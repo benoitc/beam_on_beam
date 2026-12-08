@@ -31,7 +31,7 @@ scripts/fetch-runtime.sh
 rebar3 compile
 ```
 
-erlang_wasm comes from Hex, version 0.21.0. The runtime fixes this guest
+erlang_wasm comes from Hex, version 0.22.0. The runtime fixes this guest
 needs ([pull request 139](https://github.com/benoitc/erlang_wasm/pull/139))
 are in every release since 0.11.0. To work on erlang_wasm at the same time,
 link your checkout as `_checkouts/wasm`.

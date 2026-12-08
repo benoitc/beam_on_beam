@@ -136,18 +136,31 @@ erlang_wasm, released in 0.11.0, in the order the boot ran into them:
   never starts on its own: it asks for a compile when an outer call returns,
   and this guest is one call that never returns. A unit file built ahead of
   time and preloaded would run it compiled from the first instruction, as
-  unkernel_beam does for its kernel. Since erlang_wasm 0.21.0 nothing stands
-  in the way, and the unit is not built yet:
-  - `wasi_preview3:run_command/3` passes the tier's options (`profile`,
-    `compile_quality`, `compile_after`) to the guest's modules.
-  - The main module has 11,146 functions and a unit holds at most 4,096, so
-    the unit needs a list of the functions the guest spends its time in.
-    `wasm_jit:executed_functions/1` gives it, threads included.
+  unkernel_beam does for its kernel. Since erlang_wasm 0.21.0 the runner
+  passes the tier's options (`profile`, `compile_quality`, `compile_after`)
+  to the guest's modules, and `wasm_jit:executed_functions/1` gives the
+  functions the guest ran, threads included. One thing still stands in the
+  way:
+  - The emulator's main loop, `process_main`, nests 514 blocks deep and
+    erlang_wasm compiles at most 512, so it is left out of any unit. It is
+    where the guest spends its time: a ladder of about 511 blocks ending in
+    a `br_table` of 977 labels, entered for every BEAM instruction, which
+    the interpreter walks block by block.
 
-  Statically the module compiles: no atomics, no exceptions, no tail calls,
-  no function over 128 locals. Its memory can grow, so it cannot use the
-  one-piece memory compiled code reaches fastest; only a rebuilt `beam.wasm`
-  can change that.
+  Measured on erlang_wasm 0.22.0 with that limit raised to 1024 in a local
+  copy, for one `run_beam` of `triangle.erl` in a fresh node (the 1,501
+  functions it ran, medians of three runs alternated, load average 5 to 10):
+
+  | what | `run_beam` | preload | unit build | unit |
+  | --- | --- | --- | --- | --- |
+  | interpreted | 34.6 s | | | |
+  | unit, default memory | 8.6 s | 2.8 s | 9.9 min, 7.4 GB | 33 MB |
+  | unit, `memory => native` | 7.7 s | 0.6 s | 1.9 min, 6.6 GB | 11 MB |
+
+  The output is the same in every run. Without `process_main`, on 0.21.0,
+  the unit gave about 0.6 of the interpreted time. Its memory can grow, so
+  compiled code reaches it through a cache of pages, not directly; only a
+  rebuilt `beam.wasm` can change that.
 - **Memory.** A node running one guest peaks at about 0.6 GB with the heap
   floor, against about 6 GB on erlang_wasm 0.18.1. See
   [Measured](#measured).
